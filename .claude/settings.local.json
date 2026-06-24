@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl --insecure -s \"https://api.github.com/repos/Mythologyli/ZJU-Connect-for-Windows/contents/utils\")",
+      "Bash(curl --insecure -s \"https://api.github.com/repos/Mythologyli/ZJU-Connect-for-Windows/contents/settingwindow\")",
+      "Bash(curl --insecure -s \"https://api.github.com/repos/Mythologyli/ZJU-Connect-for-Windows/contents/.github\")"
+    ]
+  }
+}

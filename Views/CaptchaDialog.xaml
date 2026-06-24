@@ -1,0 +1,39 @@
+<ContentDialog
+    x:Class="Fluent_Connector.Views.CaptchaDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="请按顺序点击图片上的文字"
+    PrimaryButtonText="确定"
+    CloseButtonText="取消"
+    PrimaryButtonClick="ContentDialog_PrimaryButtonClick">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <!-- Captcha image -->
+            <Image x:Name="CaptchaImage" Stretch="Uniform" MaxWidth="800" MaxHeight="400" />
+
+            <!-- Overlay canvas for click markers -->
+            <Canvas
+                x:Name="MarkerCanvas"
+                Width="800"
+                Height="400"
+                Background="Transparent"
+                PointerPressed="MarkerCanvas_PointerPressed" />
+
+            <!-- Click count label -->
+            <TextBlock
+                x:Name="ClickCountText"
+                Text="点击图片上的文字（已点击：0）"
+                VerticalAlignment="Bottom"
+                HorizontalAlignment="Center"
+                Foreground="White"
+                FontSize="16"
+                Margin="0,0,0,8" />
+        </Grid>
+    </Grid>
+</ContentDialog>

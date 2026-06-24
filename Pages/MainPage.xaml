@@ -1,0 +1,233 @@
+<Page
+    x:Class="Fluent_Connector.Pages.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Fluent_Connector.ViewModels"
+    xmlns:models="using:Fluent_Connector.Models"
+    xmlns:muxc="using:Microsoft.UI.Xaml.Controls">
+
+    <Grid Padding="24">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="2*" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ===== Left Panel: Log Viewer ===== -->
+        <Grid Grid.Column="0" Margin="0,0,12,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Log Header -->
+            <Grid Grid.Row="0" Margin="0,0,0,8">
+                <TextBlock Text="运行日志" Style="{StaticResource SubtitleTextBlockStyle}" />
+                <Button
+                    x:Name="ClearLogButton"
+                    Content="清除"
+                    HorizontalAlignment="Right"
+                    Click="ClearLogButton_Click" />
+            </Grid>
+
+            <!-- Log List - using ListView for stable XAML compilation -->
+            <ListView
+                Grid.Row="1"
+                x:Name="LogListView"
+                ItemsSource="{x:Bind ViewModel.LogEntries, Mode=OneWay}"
+                SelectionMode="None"
+                IsItemClickEnabled="False"
+                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                ScrollViewer.VerticalScrollMode="Enabled">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock
+                            Text="{Binding}"
+                            TextWrapping="Wrap"
+                            FontSize="12"
+                            FontFamily="Consolas"
+                            Margin="0,0,0,2"
+                            Style="{StaticResource BodyTextBlockStyle}" />
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <!-- Export Log Button -->
+            <Button
+                Grid.Row="2"
+                x:Name="ExportLogButton"
+                Content="导出日志"
+                Margin="0,8,0,0"
+                HorizontalAlignment="Left"
+                Click="ExportLogButton_Click" />
+        </Grid>
+
+        <!-- ===== Right Panel: Connection Controls ===== -->
+        <Grid Grid.Column="1" Margin="12,0,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Title -->
+            <TextBlock
+                Grid.Row="0"
+                x:Name="TitleText"
+                Text="Fluent Connector"
+                FontSize="20"
+                FontWeight="SemiBold"
+                HorizontalAlignment="Center"
+                Margin="0,0,0,4" />
+
+            <!-- Version & OS -->
+            <TextBlock
+                Grid.Row="1"
+                x:Name="VersionText"
+                Text="Version 1.0.0"
+                FontSize="12"
+                HorizontalAlignment="Center"
+                Opacity="0.6"
+                Margin="0,0,0,16" />
+
+            <!-- Status InfoBar -->
+            <muxc:InfoBar
+                Grid.Row="2"
+                x:Name="StatusInfoBar"
+                Title="就绪"
+                Severity="Informational"
+                IsOpen="True"
+                Margin="0,0,0,12" />
+
+            <!-- Mode Selector -->
+            <ComboBox
+                Grid.Row="3"
+                x:Name="ModeComboBox"
+                Header="工作模式"
+                HorizontalAlignment="Stretch"
+                Margin="0,0,0,8"
+                SelectionChanged="ModeComboBox_SelectionChanged">
+                <ComboBoxItem Tag="RVPN" IsSelected="True">RVPN</ComboBoxItem>
+                <ComboBoxItem Tag="WebLogin">网页认证登录</ComboBoxItem>
+                <ComboBoxItem Tag="L2TP">有线网 L2TP</ComboBoxItem>
+            </ComboBox>
+
+            <!-- Network Interface (WebLogin mode only) -->
+            <ComboBox
+                Grid.Row="4"
+                x:Name="InterfaceComboBox"
+                Header="网络接口"
+                HorizontalAlignment="Stretch"
+                Margin="0,0,0,8"
+                Visibility="Collapsed" />
+
+            <!-- TUN Mode Checkbox (RVPN mode only) -->
+            <CheckBox
+                Grid.Row="5"
+                x:Name="TunModeCheckBox"
+                Content="TUN 模式"
+                ToolTipService.ToolTip="启用 TUN 模式需要以管理员权限运行程序"
+                Margin="0,0,0,8"
+                IsChecked="True"
+                Visibility="Visible" />
+
+            <!-- Connect Button -->
+            <Button
+                Grid.Row="6"
+                x:Name="ConnectButton"
+                Content="连接服务器"
+                HorizontalAlignment="Stretch"
+                Height="40"
+                Margin="0,0,0,8"
+                Style="{StaticResource AccentButtonStyle}"
+                Click="ConnectButton_Click" />
+
+            <!-- Proxy Toggle Button -->
+            <Button
+                Grid.Row="7"
+                x:Name="ProxyButton"
+                Content="设置系统代理"
+                HorizontalAlignment="Stretch"
+                Height="36"
+                Margin="0,0,0,4"
+                Click="ProxyButton_Click" />
+
+            <!-- Separator -->
+            <Border
+                Grid.Row="8"
+                Height="1"
+                Background="{ThemeResource SystemControlForegroundBaseMediumLowBrush}"
+                Margin="0,4,0,8" />
+
+            <!-- Tool Buttons -->
+            <StackPanel Grid.Row="9" Spacing="6">
+                <!-- Row 1: Diagnosis + Updates -->
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                    <Button
+                        Grid.Column="0"
+                        x:Name="DiagnosisButton"
+                        Content="🔍 网络诊断"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="DiagnosisButton_Click" />
+                    <Button
+                        Grid.Column="1"
+                        x:Name="UpdateButton"
+                        Content="🔄 检查更新"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="UpdateButton_Click" />
+                </Grid>
+
+                <!-- Row 2: Route management -->
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                    <Button
+                        Grid.Column="0"
+                        x:Name="AddRouteButton"
+                        Content="添加静态路由"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="AddRouteButton_Click" />
+                    <Button
+                        Grid.Column="1"
+                        x:Name="DelRouteButton"
+                        Content="删除静态路由"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="DelRouteButton_Click" />
+                </Grid>
+
+                <!-- Row 3: L2TP entry + About -->
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                    <Button
+                        Grid.Column="0"
+                        x:Name="CreateL2tpButton"
+                        Content="创建 L2TP 条目"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="CreateL2tpButton_Click" />
+                    <Button
+                        Grid.Column="1"
+                        x:Name="AboutButton"
+                        Content="关于"
+                        HorizontalAlignment="Stretch"
+                        Height="32"
+                        FontSize="12"
+                        Click="AboutButton_Click" />
+                </Grid>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Page>

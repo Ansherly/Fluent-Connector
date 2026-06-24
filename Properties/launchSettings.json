@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Fluent Connector (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "Fluent Connector (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
