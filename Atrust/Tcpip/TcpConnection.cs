@@ -248,11 +248,12 @@ public class TcpConnection : IDisposable
     private byte[] BuildIpPacket(byte[] payload, TcpFlags flags, uint seqNum, uint ackNum)
     {
         // 构建 TCP 报文段
+        // PseudoHeaderSum 计算伪头部中 IP + 协议部分的和，
+        // TCP 段长度由 TcpPacket.Build 内部加上。
         var pseudoSum = InternetChecksum.PseudoHeaderSum(
             VirtualIp.GetAddressBytes(),
             RemoteIp.GetAddressBytes(),
-            6, // TCP 协议号
-            (ushort)(TcpPacket.HeaderLength + payload.Length));
+            6); // TCP 协议号
 
         var tcpSegment = TcpPacket.Build(
             LocalPort, RemotePort,

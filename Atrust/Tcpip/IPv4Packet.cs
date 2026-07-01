@@ -161,12 +161,13 @@ public class IPv4Packet
     internal ushort Checksum => (ushort)((_buffer[10] << 8) | _buffer[11]);
 
     /// <summary>
-    /// 计算 TCP/UDP 校验和所需的伪头部初始值。
+    /// 计算 TCP/UDP 校验和所需的伪头部初始值（不含传输层长度）。
+    /// 传输层长度由具体的 TCP/UDP 构建器在计算校验和时附加。
     /// </summary>
-    public uint PseudoSum(byte protocol, ushort transportLength)
+    public uint PseudoSum(byte protocol)
     {
         var srcBytes = SourceAddress.GetAddressBytes();
         var dstBytes = DestinationAddress.GetAddressBytes();
-        return InternetChecksum.PseudoHeaderSum(srcBytes, dstBytes, protocol, transportLength);
+        return InternetChecksum.PseudoHeaderSum(srcBytes, dstBytes, protocol);
     }
 }
