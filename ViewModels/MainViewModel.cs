@@ -1,74 +1,98 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using System.Threading.Tasks;
-using Fluent_Connector.Helpers;
+using FluentConnector.Atrust.Auth;
+using FluentConnector.Atrust.Logging;
+using FluentConnector.Atrust.Services;
 using Fluent_Connector.Models;
 using Fluent_Connector.Services;
 
 namespace Fluent_Connector.ViewModels;
 
 /// <summary>
-/// ViewModel for the main dashboard page.
-/// Manages connection state, log output, and mode switching.
+/// 主页 ViewModel。管理 RVPN (aTrust) 连接状态、日志输出和辅助功能。
+/// 使用 <see cref="AtrustService"/> 而非外部进程。
 /// </summary>
 public partial class MainViewModel : ObservableObject
 {
     private readonly SettingsService _settingsService;
-    private readonly ZjuConnectService _zjuConnect;
-    private readonly WebLoginService _webLogin;
-    private readonly L2tpService _l2tp;
-    private readonly ProxyService _proxy;
-    private readonly NetworkDetectorService _networkDetector;
+    private readonly ProxyService _proxyService;
+    private readonly AtrustService _atrust;
 
-    public MainViewModel(
-        SettingsService settingsService,
-        ZjuConnectService zjuConnect,
-        WebLoginService webLogin,
-        L2tpService l2tp,
-        ProxyService proxy,
-        NetworkDetectorService networkDetector)
+    public MainViewModel(SettingsService settingsService, ProxyService proxyService, AtrustService atrust)
     {
         _settingsService = settingsService;
-        _zjuConnect = zjuConnect;
-        _webLogin = webLogin;
-        _l2tp = l2tp;
-        _proxy = proxy;
-        _networkDetector = networkDetector;
+        _proxyService = proxyService;
+        _atrust = atrust;
 
-        // Wire up zju-connect events
-        // Process callbacks fire from threadpool; observable property changes
-        // must reach the UI thread, so we dispatch before touching them.
-        _zjuConnect.OutputReceived += (_, data) => AppendLog(data);
-        _zjuConnect.LoginFailed += (_, _) => Dispatch(HandleLoginFailed);
-        _zjuConnect.AccessDenied += (_, _) => Dispatch(HandleAccessDenied);
-        _zjuConnect.SmsCodeRequired += (_, _) => HandleSmsCodeRequired();
-        _zjuConnect.GraphCheckCodeRequired += (_, _) => HandleGraphCheckCodeRequired();
-        _zjuConnect.RandCodeRequired += (_, _) => HandleRandCodeRequired();
-        _zjuConnect.Connected += (_, _) => Dispatch(HandleRvnConnected);
-        _zjuConnect.ProcessFinished += (_, _) => Dispatch(HandleRvnDisconnected);
+        // 订阅 aTrust 服务事件
+        _atrust.StateChanged += state => DispatchOrRun(() =>
+        {
+            IsConnected = state == ConnectionState.Connected;
+            UpdateConnectButton(state);
 
-        // Wire up web login events
-        _webLogin.OutputReceived += (_, data) => AppendLog(data);
-        _webLogin.ProcessCompleted += (_, _) => Dispatch(HandleWebLoginCompleted);
+            StatusText = state switch
+            {
+                ConnectionState.Disconnected => "未连接",
+                ConnectionState.Connecting => "正在连接...",
+                ConnectionState.WaitingForCaptcha => "等待图形验证码",
+                ConnectionState.WaitingForSms => "等待短信验证码",
+                ConnectionState.FetchingResources => "获取资源...",
+                ConnectionState.SelectingNodes => "选择节点...",
+                ConnectionState.ConnectingTunnel => "建立隧道...",
+                ConnectionState.StartingProxy => "启动代理...",
+                ConnectionState.Connected => $"已连接 (VIP: {_atrust.VirtualIP})",
+                _ => "未知状态"
+            };
+        });
 
-        // Wire up L2TP events
-        _l2tp.OutputReceived += (_, data) => AppendLog(data);
-        _l2tp.ProcessCompleted += (_, _) => Dispatch(HandleL2tpCompleted);
+        _atrust.CaptchaRequired += async imageData =>
+        {
+            var tcs = new TaskCompletionSource<string>();
+            if (!DispatchOrRun(() => CaptchaRequested?.Invoke(imageData, tcs)))
+            {
+                // 如果 Dispatch 失败，在当前线程直接运行（ContentDialog 可能失败，但值得尝试）
+                CaptchaRequested?.Invoke(imageData, tcs);
+            }
+            return await tcs.Task;
+        };
 
-        // Load saved mode
-        _selectedMode = ConnectionModeExtensions.FromDisplayName(
-            _settingsService.Config.LastMode);
+        _atrust.SmsCodeRequired += async () =>
+        {
+            var tcs = new TaskCompletionSource<string>();
+            if (!DispatchOrRun(() => SmsCodeRequested?.Invoke(tcs)))
+            {
+                SmsCodeRequested?.Invoke(tcs);
+            }
+            return await tcs.Task;
+        };
+
+        _atrust.Connected += () => DispatchOrRun(() =>
+        {
+            AppendLog("RVPN 连接成功");
+            if (_settingsService.Config.AutoSetProxy && !IsProxySet)
+                ToggleProxy();
+        });
+
+        _atrust.ErrorOccurred += msg => DispatchOrRun(() =>
+        {
+            AppendLog($"错误: {msg}");
+            ConnectButtonText = "连接服务器";
+        });
+
+        // 订阅 Logger 事件以在 UI 中显示日志
+        Logger.LogReceived += evt =>
+        {
+            AppendLog(evt.ToString(), false);
+        };
     }
 
-    // ===== Observable Properties =====
-
-    [ObservableProperty]
-    private ConnectionMode _selectedMode;
+    // ===== 可观察属性 =====
 
     [ObservableProperty]
     private bool _isConnected;
@@ -77,34 +101,23 @@ public partial class MainViewModel : ObservableObject
     private string _connectButtonText = "连接服务器";
 
     [ObservableProperty]
-    private bool _isTunMode;
-
-    [ObservableProperty]
     private bool _isProxySet;
 
     [ObservableProperty]
     private string _proxyButtonText = "设置系统代理";
 
     [ObservableProperty]
-    private bool _showInterfaceSelector;
-
-    [ObservableProperty]
-    private string _statusText = "";
-
-    [ObservableProperty]
-    private bool _showTunOption = true;
+    private string _statusText = "未连接";
 
     public ObservableCollection<string> LogEntries { get; } = new();
-    public ObservableCollection<NetworkInterfaceItem> NetworkInterfaces { get; } = new();
-    public NetworkInterfaceItem? SelectedInterface { get; set; }
 
-    // ===== Commands =====
+    // ===== 命令 =====
 
     [RelayCommand]
-    private void ToggleConnection()
+    private async Task ToggleConnection()
     {
         if (!IsConnected)
-            Connect();
+            await ConnectAsync();
         else
             Disconnect();
     }
@@ -114,14 +127,14 @@ public partial class MainViewModel : ObservableObject
     {
         if (!IsProxySet)
         {
-            _proxy.SetProxy(_settingsService.Config.HttpPort);
+            _proxyService.SetProxy(_settingsService.Config.HttpPort);
             IsProxySet = true;
             ProxyButtonText = "清除系统代理";
             AppendLog("已设置系统代理");
         }
         else
         {
-            _proxy.ClearProxy();
+            _proxyService.ClearProxy();
             IsProxySet = false;
             ProxyButtonText = "设置系统代理";
             AppendLog("已清除系统代理");
@@ -132,16 +145,27 @@ public partial class MainViewModel : ObservableObject
     private void ClearLog()
     {
         LogEntries.Clear();
-        AppendLog($"Version: {GetVersionString()}", showTime: false);
+        AppendLog($"Version: {GetVersionString()}", false);
     }
 
     [RelayCommand]
     private async Task RunNetworkDiagnosis()
     {
         AppendLog("正在检测网络...");
-        var result = await _networkDetector.DetectAsync();
-        AppendLog($"网络检测结果 | {result}", showTime: false);
-        DiagnosisCompleted?.Invoke(this, result);
+        try
+        {
+            using var ping = new System.Net.NetworkInformation.Ping();
+            var reply = await ping.SendPingAsync("223.5.5.5", 3000);
+            var result = reply.Status == System.Net.NetworkInformation.IPStatus.Success
+                ? $"网络正常 (延迟 {reply.RoundtripTime}ms)"
+                : $"网络异常: {reply.Status}";
+            AppendLog($"网络检测结果: {result}", false);
+            DiagnosisCompleted?.Invoke(this, result);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"网络检测失败: {ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -166,126 +190,25 @@ public partial class MainViewModel : ObservableObject
         AboutRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    [RelayCommand]
-    private void AddStaticRoute()
-    {
-        if (string.IsNullOrEmpty(_settingsService.Config.L2tpGateway))
-        {
-            AppendLog("错误：未设置 L2TP 网关地址，请在设置中配置");
-            return;
-        }
-        var ok = StaticRouteHelper.AddZjuRoute(_settingsService.Config.L2tpGateway);
-        AppendLog(ok ? "已添加 10.0.0.0/8 静态路由（需要管理员权限）" : "添加路由失败");
-    }
+    // ===== 私有方法 =====
 
-    [RelayCommand]
-    private void DeleteStaticRoutes()
-    {
-        var ok = StaticRouteHelper.DeleteZjuRoutes();
-        AppendLog(ok ? "已删除所有 10.x.x.x 静态路由（需要管理员权限）" : "删除路由失败");
-    }
-
-    [RelayCommand]
-    private void CreateL2tpEntry()
-    {
-        var name = _settingsService.Config.L2tpName;
-        if (string.IsNullOrEmpty(name))
-        {
-            AppendLog("错误：未设置 VPN 条目名称，请在设置中配置");
-            return;
-        }
-        var ok = StaticRouteHelper.CreateL2tpVpnEntry(name);
-        AppendLog(ok ? $"已创建 L2TP VPN 条目：{name}（需要管理员权限）" : "创建 L2TP VPN 条目失败");
-    }
-
-    partial void OnSelectedModeChanged(ConnectionMode value)
-    {
-        _settingsService.Config.LastMode = value.ToDisplayName();
-        _settingsService.Save();
-
-        // Update UI for mode
-        ClearLog();
-        AppendLog($"工作模式设置为：{value.ToDisplayName()}");
-
-        switch (value)
-        {
-            case ConnectionMode.RVPN:
-                ShowInterfaceSelector = false;
-                ShowTunOption = true;
-                IsTunMode = _settingsService.Config.TunMode;
-                ConnectButtonText = IsConnected ? "断开服务器" : "连接服务器";
-                break;
-            case ConnectionMode.WebLogin:
-                ShowInterfaceSelector = true;
-                ShowTunOption = false;
-                RefreshNetworkInterfaces();
-                ConnectButtonText = "登录";
-                ClearProxyIfSet();
-                break;
-            case ConnectionMode.L2TP:
-                ShowInterfaceSelector = false;
-                ShowTunOption = false;
-                ConnectButtonText = IsConnected ? "断开 L2TP" : "连接 L2TP";
-                ClearProxyIfSet();
-                break;
-        }
-    }
-
-    // ===== Private Methods =====
-
-    private void Connect()
-    {
-        switch (SelectedMode)
-        {
-            case ConnectionMode.RVPN:
-                ConnectRvn();
-                break;
-            case ConnectionMode.WebLogin:
-                ConnectWebLogin();
-                break;
-            case ConnectionMode.L2TP:
-                ConnectL2tp();
-                break;
-        }
-    }
-
-    private void Disconnect()
-    {
-        switch (SelectedMode)
-        {
-            case ConnectionMode.RVPN:
-                _zjuConnect.Stop();
-                IsConnected = false;
-                ConnectButtonText = "连接服务器";
-                break;
-            case ConnectionMode.WebLogin:
-                DisconnectWebLogin();
-                break;
-            case ConnectionMode.L2TP:
-                _l2tp.Disconnect(_settingsService.Config.L2tpName);
-                IsConnected = false;
-                ConnectButtonText = "连接 L2TP";
-                break;
-        }
-    }
-
-    private void ConnectRvn()
+    private async Task ConnectAsync()
     {
         var config = _settingsService.Config;
 
         if (string.IsNullOrEmpty(config.ServerAddress))
         {
-            AppendLog("错误：服务器地址不能为空");
+            AppendLog("错误: 服务器地址不能为空");
             return;
         }
         if (string.IsNullOrEmpty(config.Username))
         {
-            AppendLog("错误：用户名不能为空");
+            AppendLog("错误: 用户名不能为空");
             return;
         }
         if (string.IsNullOrEmpty(config.Password))
         {
-            AppendLog("错误：密码不能为空");
+            AppendLog("错误: 密码不能为空");
             return;
         }
 
@@ -296,185 +219,90 @@ public partial class MainViewModel : ObservableObject
             _ => "Radius"
         };
 
-        var configPath = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
+        // 反序列化持久化的会话 Cookie
+        List<SerializableCookie> savedCookies = new();
+        if (!string.IsNullOrEmpty(config.CookiesJson))
+        {
+            try
+            {
+                savedCookies = JsonSerializer.Deserialize<List<SerializableCookie>>(config.CookiesJson) ?? new();
+            }
+            catch { }
+        }
 
         ConnectButtonText = "连接中...";
         AppendLog("正在连接 RVPN...");
 
-        _zjuConnect.Start(
-            config,
-            IsTunMode,
+        _atrust.Configure(
+            config.Username,
+            config.Password,
+            config.ServerAddress,
+            config.ServerPort,
+            config.Socks5Port,
+            config.HttpPort,
             loginDomain,
-            System.IO.Path.Combine(configPath, "graph_code.jpg"),
-            System.IO.Path.Combine(configPath, "client_data.json")
+            config.DeviceId,
+            config.SignKey,
+            savedCookies
         );
-    }
 
-    private void ConnectWebLogin()
-    {
-        var config = _settingsService.Config;
+        await _atrust.ConnectAsync();
 
-        if (string.IsNullOrEmpty(config.Username))
+        // 连接成功后持久化会话数据
+        if (_atrust.State == ConnectionState.Connected)
         {
-            AppendLog("错误：用户名不能为空");
-            return;
+            if (_atrust.SavedCookies != null)
+            {
+                config.CookiesJson = JsonSerializer.Serialize(_atrust.SavedCookies);
+            }
+            config.DeviceId = _atrust.DeviceId;
+            config.SignKey = _atrust.SignKey;
+            _settingsService.Save();
         }
-
-        var url = config.EnableCustomUrl ? config.CustomUrl :
-                  config.IntlUrl ? "https://zjuwlan.intl.zju.edu.cn" :
-                  "https://net.zju.edu.cn";
-
-        var interfaceName = SelectedInterface?.Name ?? "默认";
-
-        _webLogin.Login(config.Username, config.Password, interfaceName, url);
-        AppendLog($"正在进行网页认证登录，接口：{interfaceName}");
     }
 
-    private void DisconnectWebLogin()
+    private void Disconnect()
     {
-        var config = _settingsService.Config;
-        var url = config.EnableCustomUrl ? config.CustomUrl :
-                  config.IntlUrl ? "https://zjuwlan.intl.zju.edu.cn" :
-                  "https://net.zju.edu.cn";
-        var interfaceName = SelectedInterface?.Name ?? "默认";
-
-        _webLogin.Logout(config.Username, interfaceName, url);
-        AppendLog($"正在注销网页认证，接口：{interfaceName}");
-    }
-
-    private void ConnectL2tp()
-    {
-        var config = _settingsService.Config;
-
-        if (string.IsNullOrEmpty(config.Username))
-        {
-            AppendLog("错误：用户名不能为空");
-            return;
-        }
-
-        _l2tp.Connect(config.L2tpName, config.Username, config.Password);
-        AppendLog($"正在连接 L2TP VPN: {config.L2tpName}");
-    }
-
-    private void HandleLoginFailed()
-    {
-        AppendLog("登录失败！请检查设置中的网络账号和密码是否设置正确");
+        _atrust.Disconnect();
+        IsConnected = false;
         ConnectButtonText = "连接服务器";
+        AppendLog("RVPN 已断开");
     }
 
-    private void HandleAccessDenied()
+    private void UpdateConnectButton(ConnectionState state)
     {
-        AppendLog("权限不足！请以管理员身份运行程序");
-        ConnectButtonText = "连接服务器";
-    }
-
-    private void HandleRvnConnected()
-    {
-        IsConnected = true;
-        ConnectButtonText = "断开服务器";
-        AppendLog("RVPN 连接成功");
-
-        // Auto-set proxy if configured
-        if (_settingsService.Config.AutoSetProxy && !IsProxySet)
-            ToggleProxy();
-    }
-
-    private void HandleSmsCodeRequired()
-    {
-        // Will be handled by UI dialog
-        AppendLog("需要短信验证码");
-        SmsCodeRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void HandleGraphCheckCodeRequired()
-    {
-        AppendLog("需要图形验证码");
-        GraphCheckCodeRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void HandleRandCodeRequired()
-    {
-        AppendLog("需要字符验证码");
-        RandCodeRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void HandleRvnDisconnected()
-    {
-        if (IsConnected)
+        ConnectButtonText = state switch
         {
-            AppendLog("RVPN 断开！");
-            IsConnected = false;
-            if (IsProxySet)
-                ToggleProxy();
-        }
-        else
-        {
-            AppendLog("RVPN 连接失败");
-        }
-        ConnectButtonText = "连接服务器";
-    }
-
-    private void HandleWebLoginCompleted()
-    {
-        // Parse output from weblogin.exe - handled via OutputReceived
-    }
-
-    private void HandleL2tpCompleted()
-    {
-        // Parse output from rasdial - handled via OutputReceived
+            ConnectionState.Connected => "断开服务器",
+            ConnectionState.Disconnected => "连接服务器",
+            _ => "连接中..."
+        };
     }
 
     private void ClearProxyIfSet()
     {
         if (IsProxySet)
         {
-            _proxy.ClearProxy();
+            _proxyService.ClearProxy();
             IsProxySet = false;
             ProxyButtonText = "设置系统代理";
         }
     }
 
-    private void RefreshNetworkInterfaces()
+    public void AppendLog(string message, bool useLoggerTimestamp = true)
     {
-        NetworkInterfaces.Clear();
-        NetworkInterfaces.Add(new NetworkInterfaceItem("默认", ""));
-        foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up)
-                continue;
-            if (ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Ethernet &&
-                ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211)
-                continue;
-
-            var ipProps = ni.GetIPProperties();
-            foreach (var ip in ipProps.UnicastAddresses)
-            {
-                if (ip.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                {
-                    NetworkInterfaces.Add(new NetworkInterfaceItem(ni.Name, ip.Address.ToString()));
-                    break;
-                }
-            }
-        }
-    }
-
-    public void AppendLog(string message, bool showTime = true)
-    {
-        // ObservableCollection must be modified on the UI thread.
-        // OutputDataReceived events come from a thread-pool thread.
         var dispatcher = App.MainAppWindow?.DispatcherQueue;
         if (dispatcher != null && !dispatcher.HasThreadAccess)
         {
-            dispatcher.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal,
-                () => AppendLog(message, showTime));
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Normal,
+                () => AppendLog(message, useLoggerTimestamp));
             return;
         }
 
-        var line = showTime
+        var line = useLoggerTimestamp
             ? $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}"
             : message;
 
-        // Keep max 1000 lines
         if (LogEntries.Count >= 1000)
             LogEntries.RemoveAt(0);
 
@@ -489,49 +317,29 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Sends input to the zju-connect process (called from dialog UI).
+    /// 将操作调度到 UI 线程执行。
+    /// 返回 true 表示调度成功（可能尚未执行），false 表示调度失败。
     /// </summary>
-    public void SendRvnInput(string input)
-    {
-        _zjuConnect.SendInput(input);
-    }
-
-    /// <summary>
-    /// Dispatches an action to the UI thread if called from a background thread.
-    /// </summary>
-    private void Dispatch(Action action)
+    private bool DispatchOrRun(Action action)
     {
         var dispatcher = App.MainAppWindow?.DispatcherQueue;
         if (dispatcher != null && !dispatcher.HasThreadAccess)
         {
-            dispatcher.TryEnqueue(DispatcherQueuePriority.Normal, () => action());
-            return;
+            return dispatcher.TryEnqueue(DispatcherQueuePriority.Normal, () => action());
         }
         action();
+        return true;
     }
 
-    // Events for UI interaction (dialogs)
-    public event EventHandler? SmsCodeRequested;
-    public event EventHandler? GraphCheckCodeRequested;
-    public event EventHandler? RandCodeRequested;
-    public event EventHandler<NetworkDetectResult>? DiagnosisCompleted;
+    // ===== 事件（供 UI 订阅）=====
+    /// <summary>需要图形验证码，参数为 (图片字节, TaskCompletionSource 用于返回 JSON)。</summary>
+    public event Action<byte[], TaskCompletionSource<string>>? CaptchaRequested;
+    /// <summary>需要短信验证码，TaskCompletionSource 用于返回验证码。</summary>
+    public event Action<TaskCompletionSource<string>>? SmsCodeRequested;
+    /// <summary>网络诊断完成。</summary>
+    public event EventHandler<string>? DiagnosisCompleted;
+    /// <summary>发现新版本。</summary>
     public event EventHandler<UpdateInfo>? UpdateAvailable;
+    /// <summary>请求显示关于对话框。</summary>
     public event EventHandler? AboutRequested;
-}
-
-/// <summary>
-/// Represents a network interface option shown in the UI.
-/// </summary>
-public class NetworkInterfaceItem
-{
-    public string Name { get; }
-    public string IpAddress { get; }
-
-    public NetworkInterfaceItem(string name, string ipAddress)
-    {
-        Name = name;
-        IpAddress = ipAddress;
-    }
-
-    public override string ToString() => Name;
 }

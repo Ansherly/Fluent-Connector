@@ -1,41 +1,38 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System;
-using System.Linq;
-using Windows.Foundation;
+using System.Threading.Tasks;
 using Windows.Storage.Pickers;
 using Windows.Storage;
 using System.IO;
-using Windows.System;
 using Fluent_Connector.ViewModels;
 
 namespace Fluent_Connector.Pages;
 
+/// <summary>
+/// 主页。提供 RVPN (aTrust) 连接控制、日志查看和辅助功能。
+/// </summary>
 public sealed partial class MainPage : Page
 {
     public MainViewModel ViewModel { get; } = new(
         App.SettingsService,
-        App.ZjuConnectService,
-        App.WebLoginService,
-        App.L2tpService,
         App.ProxyService,
-        App.NetworkDetectorService
+        App.AtrustService
     );
 
     public MainPage()
     {
         this.InitializeComponent();
 
-        // Init version text
+        // 版本信息
         var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
         VersionText.Text = $"Version: {ver?.ToString() ?? "1.0.0"}\n{Environment.OSVersion}";
 
-        // Scroll log to bottom when new entries added
+        // 日志自动滚动
         ViewModel.LogEntries.CollectionChanged += (_, _) =>
         {
             if (LogListView != null && LogListView.Items.Count > 0)
             {
-                // AppendLog now dispatches to UI thread, but be safe
                 if (DispatcherQueue.HasThreadAccess)
                     LogListView.ScrollIntoView(LogListView.Items[^1]);
                 else
@@ -44,83 +41,67 @@ public sealed partial class MainPage : Page
             }
         };
 
-        // Update InfoBar when connected state changes
+        // 更新按钮文本
         ViewModel.PropertyChanged += (_, e) =>
         {
             switch (e.PropertyName)
             {
-                case nameof(ViewModel.IsConnected):
-                    UpdateStatusBar();
-                    break;
                 case nameof(ViewModel.ConnectButtonText):
                     ConnectButton.Content = ViewModel.ConnectButtonText;
                     break;
                 case nameof(ViewModel.ProxyButtonText):
                     ProxyButton.Content = ViewModel.ProxyButtonText;
                     break;
-                case nameof(ViewModel.ShowInterfaceSelector):
-                    InterfaceComboBox.Visibility = ViewModel.ShowInterfaceSelector ? Visibility.Visible : Visibility.Collapsed;
-                    break;
-                case nameof(ViewModel.ShowTunOption):
-                    TunModeCheckBox.Visibility = ViewModel.ShowTunOption ? Visibility.Visible : Visibility.Collapsed;
+                case nameof(ViewModel.IsConnected):
+                    UpdateStatusBar();
                     break;
                 case nameof(ViewModel.StatusText):
                     UpdateStatusBar();
                     break;
             }
+        };
 
-            if (e.PropertyName == nameof(ViewModel.ShowInterfaceSelector) && ViewModel.ShowInterfaceSelector)
+        // 需要图形验证码时弹出 CaptchaDialog
+        ViewModel.CaptchaRequested += async (imageData, tcs) =>
+        {
+            try
             {
-                RefreshInterfaces();
+                var dialog = new Views.CaptchaDialog(imageData);
+                dialog.XamlRoot = XamlRoot;
+                var result = await dialog.ShowAsync();
+                tcs.TrySetResult(result == ContentDialogResult.Primary && dialog.ResultJson != null
+                    ? dialog.ResultJson : "");
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
             }
         };
 
-        // Wire up dialog requests
-        // All these events can fire from background threads (process output callbacks),
-        // so we dispatch to the UI thread before creating any ContentDialog.
-        ViewModel.SmsCodeRequested += (_, _) =>
+        // 需要短信验证码时弹出输入框
+        ViewModel.SmsCodeRequested += tcs =>
         {
-            DispatcherQueue.TryEnqueue(async () =>
+            var textBox = new TextBox
             {
-                var code = await ShowSmsCodeDialog();
-                if (!string.IsNullOrEmpty(code))
-                    ViewModel.SendRvnInput(code);
-            });
+                PlaceholderText = "请输入短信验证码",
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            var dialog = new ContentDialog
+            {
+                Title = "短信验证码",
+                Content = textBox,
+                PrimaryButtonText = "确定",
+                CloseButtonText = "取消",
+                XamlRoot = XamlRoot
+            };
+
+            dialog.ShowAsync().AsTask().ContinueWith(t =>
+            {
+                tcs.TrySetResult(t.Result == ContentDialogResult.Primary ? textBox.Text : "");
+            }, TaskContinuationOptions.ExecuteSynchronously);
         };
 
-        ViewModel.GraphCheckCodeRequested += (_, _) =>
-        {
-            DispatcherQueue.TryEnqueue(async () =>
-            {
-                var data = await ReadGraphCodeFileAsync();
-                if (data != null)
-                {
-                    var dialog = new Views.CaptchaDialog(data);
-                    dialog.XamlRoot = XamlRoot;
-                    var result = await dialog.ShowAsync();
-                    if (result == ContentDialogResult.Primary && dialog.ResultJson != null)
-                        ViewModel.SendRvnInput(dialog.ResultJson);
-                }
-            });
-        };
-
-        ViewModel.RandCodeRequested += (_, _) =>
-        {
-            DispatcherQueue.TryEnqueue(async () =>
-            {
-                var data = await ReadGraphCodeFileAsync();
-                if (data != null)
-                {
-                    var dialog = new Views.RandCodeDialog(data);
-                    dialog.XamlRoot = XamlRoot;
-                    var result = await dialog.ShowAsync();
-                    if (result == ContentDialogResult.Primary && dialog.Code != null)
-                        ViewModel.SendRvnInput(dialog.Code);
-                }
-            });
-        };
-
-        // Wire up Phase 5 events (also fire from background threads)
+        // 网络诊断结果对话框
         ViewModel.DiagnosisCompleted += (_, result) =>
         {
             DispatcherQueue.TryEnqueue(async () =>
@@ -131,6 +112,7 @@ public sealed partial class MainPage : Page
             });
         };
 
+        // 更新可用
         ViewModel.UpdateAvailable += (_, info) =>
         {
             DispatcherQueue.TryEnqueue(async () =>
@@ -143,8 +125,8 @@ public sealed partial class MainPage : Page
                         Spacing = 8,
                         Children =
                         {
-                            new TextBlock { Text = $"当前版本：{info.CurrentVersion}", FontSize = 13 },
-                            new TextBlock { Text = $"最新版本：{info.LatestVersion}", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                            new TextBlock { Text = $"当前版本: {info.CurrentVersion}", FontSize = 13 },
+                            new TextBlock { Text = $"最新版本: {info.LatestVersion}", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
                             new TextBlock { Text = info.ReleaseNotes, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.8, MaxHeight = 120 },
                         }
                     },
@@ -152,8 +134,7 @@ public sealed partial class MainPage : Page
                     CloseButtonText = "忽略",
                     XamlRoot = XamlRoot
                 };
-                var result = await dialog.ShowAsync();
-                if (result == ContentDialogResult.Primary)
+                if (await dialog.ShowAsync() == ContentDialogResult.Primary)
                 {
                     var uri = new Uri(info.DownloadUrl);
                     await Windows.System.Launcher.LaunchUriAsync(uri);
@@ -161,6 +142,7 @@ public sealed partial class MainPage : Page
             });
         };
 
+        // 关于对话框
         ViewModel.AboutRequested += (_, _) =>
         {
             DispatcherQueue.TryEnqueue(async () =>
@@ -171,17 +153,18 @@ public sealed partial class MainPage : Page
             });
         };
 
-        // Initial log
-        ViewModel.AppendLog($"Fluent Connector v{ver?.ToString() ?? "1.0.0"}", showTime: false);
-        ViewModel.AppendLog($"OS: {Environment.OSVersion}", showTime: false);
+        // 初始日志
+        ViewModel.AppendLog($"Fluent Connector v{ver?.ToString() ?? "1.0.0"}", false);
+        ViewModel.AppendLog($"OS: {Environment.OSVersion}", false);
 
-        // Set initial mode to match UI
         UpdateStatusBar();
     }
 
+    // ===== 按钮事件 =====
+
     private void ConnectButton_Click(object sender, RoutedEventArgs e)
     {
-        ViewModel.ToggleConnectionCommand.Execute(null);
+        _ = ViewModel.ToggleConnectionCommand.ExecuteAsync(null);
     }
 
     private void ProxyButton_Click(object sender, RoutedEventArgs e)
@@ -191,30 +174,15 @@ public sealed partial class MainPage : Page
 
     private void DiagnosisButton_Click(object sender, RoutedEventArgs e)
     {
-        ViewModel.RunNetworkDiagnosisCommand.Execute(null);
+        _ = ViewModel.RunNetworkDiagnosisCommand.ExecuteAsync(null);
     }
 
     private void UpdateButton_Click(object sender, RoutedEventArgs e)
     {
-        ViewModel.CheckForUpdatesCommand.Execute(null);
+        _ = ViewModel.CheckForUpdatesCommand.ExecuteAsync(null);
     }
 
-    private void AddRouteButton_Click(object sender, RoutedEventArgs e)
-    {
-        ViewModel.AddStaticRouteCommand.Execute(null);
-    }
-
-    private void DelRouteButton_Click(object sender, RoutedEventArgs e)
-    {
-        ViewModel.DeleteStaticRoutesCommand.Execute(null);
-    }
-
-    private void CreateL2tpButton_Click(object sender, RoutedEventArgs e)
-    {
-        ViewModel.CreateL2tpEntryCommand.Execute(null);
-    }
-
-    private async void AboutButton_Click(object sender, RoutedEventArgs e)
+    private void AboutButton_Click(object sender, RoutedEventArgs e)
     {
         ViewModel.ShowAboutCommand.Execute(null);
     }
@@ -224,45 +192,20 @@ public sealed partial class MainPage : Page
         ViewModel.ClearLogCommand.Execute(null);
     }
 
-    private void ModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void CopyLogButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ModeComboBox.SelectedItem is ComboBoxItem item)
+        var text = string.Join("\n", ViewModel.LogEntries);
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(text);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+        CopyLogButton.Content = "已复制";
+        _ = Task.Delay(2000).ContinueWith(_ =>
         {
-            ViewModel.SelectedMode = (item.Tag?.ToString()) switch
-            {
-                "RVPN" => Models.ConnectionMode.RVPN,
-                "WebLogin" => Models.ConnectionMode.WebLogin,
-                "L2TP" => Models.ConnectionMode.L2TP,
-                _ => Models.ConnectionMode.RVPN
-            };
-        }
+            DispatcherQueue.TryEnqueue(() => CopyLogButton.Content = "复制日志");
+        });
     }
 
-    private void RefreshInterfaces()
-    {
-        InterfaceComboBox.Items.Clear();
-        InterfaceComboBox.Items.Add(new ComboBoxItem { Content = "默认", Tag = "" });
-
-        foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
-            if (ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Ethernet &&
-                ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211) continue;
-            var ipProps = ni.GetIPProperties();
-            var ip = ipProps.UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
-            if (ip != null)
-            {
-                InterfaceComboBox.Items.Add(new ComboBoxItem
-                {
-                    Content = $"{ni.Name} ({ip.Address})",
-                    Tag = ip.Address.ToString()
-                });
-            }
-        }
-
-        InterfaceComboBox.SelectedIndex = 0;
-    }
+    // ===== 日志导出 =====
 
     private async void ExportLogButton_Click(object sender, RoutedEventArgs e)
     {
@@ -271,7 +214,6 @@ public sealed partial class MainPage : Page
         picker.FileTypeChoices.Add("日志文件", new[] { ".log" });
         picker.SuggestedFileName = $"log_{DateTime.Now:yyyyMMdd_HHmmss}.log";
 
-        // WinUI 3 requires a window handle
         if (App.MainAppWindow != null)
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainAppWindow);
@@ -290,53 +232,42 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
-                ViewModel.AppendLog($"导出日志失败：{ex.Message}");
+                ViewModel.AppendLog($"导出日志失败: {ex.Message}");
             }
         }
     }
 
+    // ===== 辅助方法 =====
+
     private void UpdateStatusBar()
     {
-        StatusInfoBar.Title = ViewModel.IsConnected ? "已连接" : "未连接";
+        var status = ViewModel.StatusText;
+        StatusInfoBar.Title = string.IsNullOrEmpty(status) || status == "未连接"
+            ? "就绪"
+            : status;
         StatusInfoBar.Severity = ViewModel.IsConnected
             ? Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success
             : Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational;
     }
 
-    private async System.Threading.Tasks.Task<string?> ShowSmsCodeDialog()
+    private async Task<string?> ShowSmsCodeDialog()
     {
+        var textBox = new TextBox
+        {
+            PlaceholderText = "请输入短信验证码",
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+
         var dialog = new ContentDialog
         {
             Title = "短信验证码",
-            Content = new TextBox
-            {
-                PlaceholderText = "请输入短信验证码",
-                Margin = new Thickness(0, 8, 0, 0)
-            },
+            Content = textBox,
             PrimaryButtonText = "确定",
             CloseButtonText = "取消",
-            XamlRoot = this.XamlRoot
+            XamlRoot = XamlRoot
         };
 
         var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary && dialog.Content is TextBox tb)
-            return tb.Text;
-
-        return null;
-    }
-
-    private async System.Threading.Tasks.Task<byte[]?> ReadGraphCodeFileAsync()
-    {
-        try
-        {
-            var configPath = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
-            var filePath = System.IO.Path.Combine(configPath, "graph_code.jpg");
-            if (System.IO.File.Exists(filePath))
-            {
-                return await System.IO.File.ReadAllBytesAsync(filePath);
-            }
-        }
-        catch { }
-        return null;
+        return result == ContentDialogResult.Primary ? textBox.Text : null;
     }
 }

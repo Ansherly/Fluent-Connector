@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Fluent_Connector"
+    xmlns:dev="using:DevWinUI"
     Title="Fluent Connector">
 
     <Window.SystemBackdrop>
@@ -11,12 +12,20 @@
     </Window.SystemBackdrop>
 
     <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48"></RowDefinition>
+            <RowDefinition Height="*"></RowDefinition>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
+            <TextBlock Text="Fluent Connector" VerticalAlignment="Center" Margin="15,0,15,0" FontFamily="{StaticResource HarmonySansBold}" FontWeight="Black" Foreground="LightSteelBlue"></TextBlock>
+        </Grid>
         <NavigationView
             x:Name="NavView"
-            PaneDisplayMode="Top"
+            Grid.Row="1"
             IsSettingsVisible="False"
             IsBackButtonVisible="Collapsed"
             ItemInvoked="NavView_ItemInvoked"
+            Style="{StaticResource NavigationViewStoreStyle}"
             Loaded="NavView_Loaded">
 
             <NavigationView.MenuItemTemplate>

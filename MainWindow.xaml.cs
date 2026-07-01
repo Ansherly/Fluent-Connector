@@ -4,6 +4,7 @@ using Fluent_Connector.Pages;
 using Fluent_Connector.Services;
 using System;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 
 namespace Fluent_Connector;
 
@@ -23,6 +24,7 @@ public sealed partial class MainWindow : Window
 
         Title = "Fluent Connector";
         ExtendsContentIntoTitleBar = true;
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
     }
 
     private void NavView_Loaded(object sender, RoutedEventArgs e)

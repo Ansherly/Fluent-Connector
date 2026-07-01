@@ -29,17 +29,6 @@
   </ItemGroup>
 
   <!--
-    External executables (zju-connect.exe, weblogin.exe, wintun.dll) copied to output.
-    Place them in an 'External' folder next to this project file, or adjust the
-    Include path to match your layout. See also README for build instructions.
-  -->
-  <ItemGroup>
-    <None Include="External\zju-connect.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('External\zju-connect.exe')" />
-    <None Include="External\weblogin.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('External\weblogin.exe')" />
-    <None Include="External\wintun.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('External\wintun.dll')" />
-  </ItemGroup>
-
-  <!--
     Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
     Tools extension to be activated for this project even if the Windows App SDK Nuget
     package has not yet been restored.
@@ -50,6 +39,8 @@
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
+    <PackageReference Include="DevWinUI" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.1839" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.2.0" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
