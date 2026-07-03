@@ -14,6 +14,55 @@ using FluentConnector.Atrust.Logging;
 
 namespace FluentConnector.Atrust.Tunnel;
 
+// JSON 模型，用于 TCP 隧道认证中的 env 字段
+public class TrustEnvJson
+{
+    [JsonPropertyName("application")]
+    public ApplicationJson Application { get; set; } = new();
+}
+
+public class ApplicationJson
+{
+    [JsonPropertyName("runtime")]
+    public RuntimeJson Runtime { get; set; } = new();
+}
+
+public class RuntimeJson
+{
+    [JsonPropertyName("process")]
+    public ProcessJson Process { get; set; } = new();
+
+    [JsonPropertyName("process_trusted")]
+    public string ProcessTrusted { get; set; } = "TRUSTED";
+}
+
+public class ProcessJson
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("digital_signature")]
+    public string DigitalSignature { get; set; } = "";
+
+    [JsonPropertyName("platform")]
+    public string Platform { get; set; } = "";
+
+    [JsonPropertyName("fingerprint")]
+    public string Fingerprint { get; set; } = "";
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = "";
+
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = "";
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = "";
+
+    [JsonPropertyName("security_env")]
+    public string SecurityEnv { get; set; } = "normal";
+}
+
 /// <summary>
 /// TCP Tunnel 连接。为每条代理 TCP 连接创建独立的 TLS 连接到最佳节点，
 /// 通过 TCP Tunnel 协议握手后直接中继原始 TCP 字节流。

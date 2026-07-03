@@ -18,7 +18,6 @@ public class AppConfig
     public string ServerAddress { get; set; } = "vpn.zju.edu.cn";
     public int ServerPort { get; set; } = 443;
     public int Socks5Port { get; set; } = 11080;
-    public int HttpPort { get; set; } = 11081;
     public bool ProxyAll { get; set; } = false;
     public bool AutoReconnect { get; set; } = false;
     public int ReconnectTime { get; set; } = 1;

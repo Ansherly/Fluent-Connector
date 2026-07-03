@@ -8,35 +8,30 @@ using FluentConnector.Atrust.Auth;
 using FluentConnector.Atrust.Logging;
 using FluentConnector.Atrust.Proxy;
 using FluentConnector.Atrust.Routing;
-using FluentConnector.Atrust.Tcpip;
 using FluentConnector.Atrust.Tunnel;
 
 namespace FluentConnector.Atrust.Services;
 
 /// <summary>
-/// aTrust VPN 核心服务。高层 API，供 ViewModel 和 UI 层调用。
-/// 封装了认证、资源获取、隧道建立、代理启动、数据转发等完整流程。
+/// aTrust VPN 核心服务。
+/// 封装了认证、资源获取、SOCKS5 代理启动、TCP 隧道转发等完整流程。
+/// 每条代理 TCP 连接通过独立的 TLS 隧道（TcpTunnelConnection）转发到 VPN 节点。
+/// 无需手写 TCP/IP 协议栈，无需虚拟网卡。
 /// </summary>
 public class AtrustService : IDisposable
 {
     private Session? _session;
-    private L3Tunnel? _tunnel;
     private Socks5Server? _socks5;
-    private HttpProxyServer? _httpProxy;
     private NodeSelector? _nodeSelector;
     private RouteTable? _routeTable;
     private ResourceParseResult? _resources;
-    private TcpConnectionManager? _tcpManager;
     private List<SerializableCookie> _savedCookies = new();
-
-    private readonly CancellationTokenSource _forwardCts = new();
 
     private string _username = "";
     private string _password = "";
     private string _server = "rvpn.zju.edu.cn";
     private int _serverPort = 443;
     private int _socks5Port = 11080;
-    private int _httpPort = 11081;
     private string _loginDomain = "Radius";
     private string? _deviceId;
     private string? _signKey;
@@ -49,9 +44,6 @@ public class AtrustService : IDisposable
 
     /// <summary>当前 SID。</summary>
     public string? Sid { get; private set; }
-
-    /// <summary>虚拟 IP。</summary>
-    public IPAddress? VirtualIP => _tunnel?.VirtualIP;
 
     /// <summary>当前会话的持久化 Cookie。</summary>
     public List<SerializableCookie>? SavedCookies { get; private set; }
@@ -77,7 +69,7 @@ public class AtrustService : IDisposable
     /// 配置连接参数。
     /// </summary>
     public void Configure(string username, string password, string server, int serverPort,
-        int socks5Port, int httpPort, string loginDomain, string? deviceId = null, string? signKey = null,
+        int socks5Port, string loginDomain, string? deviceId = null, string? signKey = null,
         List<SerializableCookie>? savedCookies = null)
     {
         _username = username;
@@ -85,7 +77,6 @@ public class AtrustService : IDisposable
         _server = server;
         _serverPort = serverPort;
         _socks5Port = socks5Port;
-        _httpPort = httpPort;
         _loginDomain = loginDomain;
         _deviceId = deviceId;
         _signKey = signKey;
@@ -105,24 +96,17 @@ public class AtrustService : IDisposable
             // Step 1: 创建认证会话并登录
             _session = new Session(_server, _loginDomain);
 
-            // 确保 deviceId 存在（reportEnv 需要非空 deviceId）
             if (string.IsNullOrEmpty(_deviceId))
                 _deviceId = CryptoHelper.GenerateDeviceId();
 
-            // 恢复持久化会话（如果有保存的 cookie，服务端可能返回 isLogin=1 跳过完整认证）
             if (_savedCookies.Count > 0)
             {
                 _session.LoadAuthData(_savedCookies, _deviceId);
                 Logger.Info("Service", "已加载持久化会话 cookie");
             }
 
-            LoginResult loginResult;
-
-            // 执行登录
-            loginResult = await _session.LoginAsync(
-                _username,
-                _password,
-                _loginDomain,
+            var loginResult = await _session.LoginAsync(
+                _username, _password, _loginDomain,
                 captchaHandler: async (imageData) =>
                 {
                     SetState(ConnectionState.WaitingForCaptcha);
@@ -142,7 +126,7 @@ public class AtrustService : IDisposable
 
             Sid = loginResult.Sid;
             _deviceId ??= CryptoHelper.GenerateDeviceId();
-            _signKey = _session.PortalProtocolKey; // 使用服务端下发的 portalProtocolKey 作为签名密钥
+            _signKey = _session.PortalProtocolKey;
             SavedCookies = loginResult.Cookies;
             _savedCookies = loginResult.Cookies;
 
@@ -163,52 +147,27 @@ public class AtrustService : IDisposable
             _nodeSelector = new NodeSelector();
             await _nodeSelector.UpdateBestNodesAsync(_resources.NodeGroups);
 
-            // Step 5: 建立 L3 隧道
-            SetState(ConnectionState.ConnectingTunnel);
-            _tunnel = new L3Tunnel(Sid, _deviceId, _signKey, loginResult.Username);
-
-            // 连接到所有节点组
-            foreach (var kvp in _resources.NodeGroups)
-            {
-                var bestNode = _nodeSelector.GetBestNode(kvp.Key);
-                if (!string.IsNullOrEmpty(bestNode))
-                {
-                    await _tunnel.ConnectToNodeGroupAsync(kvp.Key, bestNode);
-                }
-            }
-
-            Logger.Info("Service", $"隧道建立完成, VIP: {_tunnel.VirtualIP}");
-
-            // Step 5.5: 初始化 TCP 连接管理和包接收循环
-            _tcpManager = new TcpConnectionManager();
-            _ = PacketReceiveLoopAsync(_forwardCts.Token);
-
-            // Step 6: 启动代理服务器
+            // Step 5: 启动 SOCKS5 代理
             SetState(ConnectionState.StartingProxy);
             _socks5 = new Socks5Server(_socks5Port);
-            _httpProxy = new HttpProxyServer(_httpPort);
 
-            // 挂载 TCP 转发回调
+            // 挂载 TCP 转发回调（每条 SOCKS5 连接通过独立 TCP 隧道转发）
             _socks5.OnTcpForwardRequested = ForwardTcpConnectionAsync;
-            _httpProxy.OnTcpForwardRequested = ForwardTcpConnectionAsync;
 
             // 挂载自定义 DNS 解析器（优先使用 VPN DNS 映射）
-            Func<string, Task<IPAddress>> dnsResolver = async (host) =>
+            _socks5.DnsMapper = async (host) =>
             {
                 if (_resources.DnsMappings.TryGetValue(host, out var ip))
                     return ip;
                 var addresses = await System.Net.Dns.GetHostAddressesAsync(host);
                 return addresses[0];
             };
-            _socks5.DnsMapper = dnsResolver;
-            _httpProxy.DnsMapper = dnsResolver;
 
             await _socks5.StartAsync();
-            await _httpProxy.StartAsync();
 
-            // Step 7: 连接完成
+            // Step 6: 连接完成
             SetState(ConnectionState.Connected);
-            Logger.Info("Service", $"VPN 连接完成: VIP={_tunnel.VirtualIP}, SOCKS5=:{_socks5Port}, HTTP=:{_httpPort}");
+            Logger.Info("Service", $"VPN 连接完成: SOCKS5=127.0.0.1:{_socks5Port}");
             Connected?.Invoke();
         }
         catch (Exception ex)
@@ -226,198 +185,108 @@ public class AtrustService : IDisposable
     {
         Logger.Info("Service", "正在断开 VPN...");
 
-        _forwardCts.Cancel();
         _socks5?.Stop();
-        _httpProxy?.Stop();
-        _tcpManager?.CloseAll();
-        _tunnel?.DisconnectAll();
         _session?.Dispose();
 
         SetState(ConnectionState.Disconnected);
         Logger.Info("Service", "VPN 已断开");
     }
 
-    // ===== 数据转发引擎 =====
+    // ===== TCP 隧道转发 =====
 
     /// <summary>
-    /// 包接收循环：从 L3 隧道读取 IP 包 -> 解析 TCP -> 分发给对应连接。
-    /// 单协程处理所有连接，通过 TcpConnectionManager.DispatchIncomingPacket 分发。
-    /// 收到的响应包（ACK 等）会通过隧道发回服务器。
-    /// </summary>
-    private async Task PacketReceiveLoopAsync(CancellationToken ct)
-    {
-        Logger.Info("Tunnel", "包接收循环已启动");
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                var packet = await _tunnel!.ReadPacketAsync(ct);
-                if (packet != null && packet.Length > 0)
-                {
-                    var response = _tcpManager?.DispatchIncomingPacket(packet);
-                    // 将响应包（SYN-ACK 的 ACK、数据 ACK 等）发回隧道
-                    if (response != null)
-                    {
-                        await SendResponsePacketAsync(response);
-                    }
-                }
-            }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
-            {
-                Logger.Debug("Tunnel", $"包接收循环异常: {ex.Message}");
-            }
-        }
-        Logger.Info("Tunnel", "包接收循环已停止");
-    }
-
-    /// <summary>
-    /// 将 TcpConnection 状态机产生的响应包（ACK、RST 等）发回隧道。
-    /// 从完整的 IP 包中解析元数据，调用 L3Tunnel.WritePacketAsync 发送。
-    /// </summary>
-    private async Task SendResponsePacketAsync(byte[] response)
-    {
-        try
-        {
-            var ip = IPv4Packet.FromBytes(response);
-            if (ip.Protocol != (byte)System.Net.Sockets.ProtocolType.Tcp)
-                return;
-            var tcp = TcpPacket.FromBytes(ip.Payload);
-            var meta = new PacketMeta(
-                atype: 4,
-                protocol: System.Net.Sockets.ProtocolType.Tcp,
-                srcIp: ip.SourceAddress,
-                dstIp: ip.DestinationAddress,
-                srcPort: tcp.SourcePort,
-                dstPort: tcp.DestinationPort
-            );
-            await _tunnel!.WritePacketAsync(meta, _routeTable!, _nodeSelector!, response);
-        }
-        catch (Exception ex)
-        {
-            Logger.Debug("Tunnel", $"发送响应包异常: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// 转发一条代理 TCP 连接通过 L3 隧道。
-    /// 完整流程：SYN -> 等待握手 -> 双向数据中继 -> FIN。
+    /// 转发一条 SOCKS5 TCP 连接通过 VPN。
+    /// 每条连接建立独立的 TLS 隧道到最优 VPN 节点（TCP Tunnel 模式）。
     /// </summary>
     private async Task ForwardTcpConnectionAsync(IPAddress destIp, ushort destPort,
         TcpClient browserClient, CancellationToken ct)
     {
-        if (_tcpManager == null || _tunnel == null || _tunnel.VirtualIP == null ||
-            _routeTable == null || _nodeSelector == null)
+        if (_routeTable == null || _nodeSelector == null)
             return;
 
         try
         {
             // 1. 路由匹配检查
-            var protocolStr = "tcp";
-            if (!_routeTable.Match(destIp, destPort, protocolStr, out var appId, out var nodeGroupId))
+            if (!_routeTable.Match(destIp, destPort, "tcp", out var appId, out var nodeGroupId))
             {
                 Logger.Warning("DataPlane", $"路由无匹配, 放弃: {destIp}:{destPort}");
                 return;
             }
             Logger.Debug("DataPlane", $"路由匹配: {destIp}:{destPort} -> appId={appId}, nodeGroup={nodeGroupId}");
 
-            // 2. 通过管理器创建 TCP 连接并分配临时端口
-            var conn = _tcpManager.CreateConnection(destIp, destPort);
-            if (conn == null)
+            // 2. 获取最优节点地址
+            var bestNode = _nodeSelector.GetBestNode(nodeGroupId);
+            if (string.IsNullOrEmpty(bestNode))
             {
-                Logger.Debug("DataPlane", $"无法创建 TCP 连接到 {destIp}:{destPort}");
+                Logger.Warning("DataPlane", $"节点组 {nodeGroupId} 无可用节点");
                 return;
             }
-            Logger.Debug("DataPlane", $"TCP 连接创建: 本地端口={conn.LocalPort}, 目标={destIp}:{destPort}");
 
-            conn.VirtualIp = _tunnel.VirtualIP;
+            // 3. 建立 TCP 隧道连接（独立 TLS 到 VPN 节点）
+            Logger.Debug("TcpTunnel", $"创建 TCP 隧道: {destIp}:{destPort} via {bestNode}");
+            using var tunnelConn = new TcpTunnelConnection(
+                bestNode, destIp, destPort, appId,
+                Sid ?? "", _deviceId ?? "", _signKey ?? "", _username);
 
+            await tunnelConn.ConnectAsync(ct);
+            Logger.Debug("TcpTunnel", $"TCP 隧道已建立: {destIp}:{destPort}");
+
+            // 4. 双向数据中继
             using var browserStream = browserClient.GetStream();
-            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _forwardCts.Token);
+            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var linkedCt = linkedCts.Token;
 
-            // 2. 创建五元组元数据
-            var meta = new PacketMeta(
-                atype: 4,
-                protocol: ProtocolType.Tcp,
-                srcIp: _tunnel.VirtualIP,
-                dstIp: destIp,
-                srcPort: conn.LocalPort,
-                dstPort: destPort
-            );
+            // 浏览器 → 隧道
+            var relayTask = RelayBrowserToTunnelAsync(browserStream, tunnelConn, linkedCt);
 
-            // 3. 收到远端数据时写回浏览器
-            conn.OnDataReceived += data =>
-            {
-                try
-                {
-                    if (browserClient.Connected)
-                        browserStream.Write(data, 0, data.Length);
-                }
-                catch { }
-            };
+            // 隧道 → 浏览器
+            var receiveTask = RelayTunnelToBrowserAsync(tunnelConn, browserStream, linkedCt);
 
-            // 4. 远端关闭时关闭浏览器连接
-            conn.OnClosed += () =>
-            {
-                try { browserClient.Close(); } catch { }
-            };
+            // 等待任意方向完成
+            await Task.WhenAny(relayTask, receiveTask);
+            linkedCts.Cancel();
 
-            // 5. 发送 SYN 包
-            Logger.Debug("Proxy", $"TCP SYN -> {destIp}:{destPort} (本地端口 {conn.LocalPort})");
-            var synPacket = conn.SendSyn();
-            await _tunnel.WritePacketAsync(meta, _routeTable, _nodeSelector, synPacket);
+            // 等待另一个方向也结束
+            try { await Task.WhenAll(relayTask, receiveTask); } catch { }
 
-            // 6. 等待 TCP 握手完成（事件驱动，最多 10 秒）
-            var established = await conn.WaitForEstablishedAsync(10000);
-
-            if (!established)
-            {
-                Logger.Warning("DataPlane", $"TCP 握手超时 (10s): {destIp}:{destPort}, 隧道可能未转发 SYN-ACK");
-                return;
-            }
-
-            Logger.Debug("DataPlane", $"TCP 连接已建立: {destIp}:{destPort} (本地端口 {conn.LocalPort}), 开始数据中继");
-
-            // 7. 双向数据中继（浏览器 -> 隧道）
-            var buffer = new byte[65535];
-            long totalBytesToTunnel = 0;
-            while (!linkedCt.IsCancellationRequested && browserClient.Connected)
-            {
-                int bytesRead;
-                try
-                {
-                    bytesRead = await browserStream.ReadAsync(buffer, 0, buffer.Length, linkedCt);
-                }
-                catch
-                {
-                    break;
-                }
-
-                if (bytesRead == 0) break;
-
-                var payload = bytesRead < buffer.Length ? buffer[..bytesRead] : buffer;
-                var ipPacket = conn.SendData(payload);
-
-                if (ipPacket != null)
-                {
-                    await _tunnel.WritePacketAsync(meta, _routeTable, _nodeSelector, ipPacket);
-                    totalBytesToTunnel += bytesRead;
-                    Logger.Trace("DataPlane", $"[{conn.LocalPort}] 浏览器->隧道: {bytesRead} 字节 (累计 {totalBytesToTunnel})");
-                }
-            }
-
-            // 8. 发送 FIN
-            Logger.Debug("DataPlane", $"数据中继结束 (发送 {totalBytesToTunnel} 字节, 状态={conn.State}), 发送 FIN -> {destIp}:{destPort}");
-            var finPacket = conn.Close();
-            if (finPacket != null)
-            {
-                await _tunnel.WritePacketAsync(meta, _routeTable, _nodeSelector, finPacket);
-            }
+            // 5. 关闭隧道
+            tunnelConn.Close();
+            Logger.Debug("TcpTunnel", $"TCP 隧道关闭: {destIp}:{destPort}");
         }
         catch (Exception ex)
         {
             Logger.Debug("Proxy", $"TCP 转发异常 ({destIp}:{destPort}): {ex.Message}");
+        }
+    }
+
+    /// <summary>浏览器 → TCP 隧道</summary>
+    private static async Task RelayBrowserToTunnelAsync(
+        NetworkStream browserStream, TcpTunnelConnection tunnel, CancellationToken ct)
+    {
+        var buffer = new byte[65535];
+        while (!ct.IsCancellationRequested)
+        {
+            int bytesRead;
+            try { bytesRead = await browserStream.ReadAsync(buffer, ct); }
+            catch { break; }
+            if (bytesRead == 0) break;
+
+            var data = buffer[..bytesRead];
+            await tunnel.WriteAsync(data, ct);
+        }
+    }
+
+    /// <summary>TCP 隧道 → 浏览器</summary>
+    private static async Task RelayTunnelToBrowserAsync(
+        TcpTunnelConnection tunnel, NetworkStream browserStream, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var data = await tunnel.ReadAsync(ct);
+            if (data == null) break;
+
+            await browserStream.WriteAsync(data, ct);
+            await browserStream.FlushAsync(ct);
         }
     }
 
@@ -430,7 +299,6 @@ public class AtrustService : IDisposable
     public void Dispose()
     {
         Disconnect();
-        _forwardCts.Dispose();
         _nodeSelector?.Dispose();
         _routeTable = null;
     }
@@ -447,7 +315,6 @@ public enum ConnectionState
     WaitingForSms,
     FetchingResources,
     SelectingNodes,
-    ConnectingTunnel,
     StartingProxy,
     Connected
 }

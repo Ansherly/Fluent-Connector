@@ -44,9 +44,8 @@ public partial class MainViewModel : ObservableObject
                 ConnectionState.WaitingForSms => "等待短信验证码",
                 ConnectionState.FetchingResources => "获取资源...",
                 ConnectionState.SelectingNodes => "选择节点...",
-                ConnectionState.ConnectingTunnel => "建立隧道...",
                 ConnectionState.StartingProxy => "启动代理...",
-                ConnectionState.Connected => $"已连接 (VIP: {_atrust.VirtualIP})",
+                ConnectionState.Connected => $"已连接 (SOCKS5:127.0.0.1:11080)",
                 _ => "未知状态"
             };
         });
@@ -127,7 +126,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!IsProxySet)
         {
-            _proxyService.SetProxy(_settingsService.Config.HttpPort);
+            _proxyService.SetProxy(_settingsService.Config.Socks5Port);
             IsProxySet = true;
             ProxyButtonText = "清除系统代理";
             AppendLog("已设置系统代理");
@@ -239,7 +238,6 @@ public partial class MainViewModel : ObservableObject
             config.ServerAddress,
             config.ServerPort,
             config.Socks5Port,
-            config.HttpPort,
             loginDomain,
             config.DeviceId,
             config.SignKey,

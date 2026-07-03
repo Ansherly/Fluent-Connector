@@ -31,7 +31,6 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _serverAddress = "rvpn.zju.edu.cn";
     [ObservableProperty] private int _serverPort = 443;
     [ObservableProperty] private int _socks5Port = 11080;
-    [ObservableProperty] private int _httpPort = 11081;
     [ObservableProperty] private bool _proxyAll;
     [ObservableProperty] private bool _autoReconnect;
     [ObservableProperty] private int _reconnectTime = 1;
@@ -55,7 +54,6 @@ public partial class SettingsViewModel : ObservableObject
         ServerAddress = c.ServerAddress;
         ServerPort = c.ServerPort;
         Socks5Port = c.Socks5Port;
-        HttpPort = c.HttpPort;
         ProxyAll = c.ProxyAll;
         AutoReconnect = c.AutoReconnect;
         ReconnectTime = c.ReconnectTime;
@@ -77,7 +75,6 @@ public partial class SettingsViewModel : ObservableObject
         c.ServerAddress = ServerAddress;
         c.ServerPort = ServerPort;
         c.Socks5Port = Socks5Port;
-        c.HttpPort = HttpPort;
         c.ProxyAll = ProxyAll;
         c.AutoReconnect = AutoReconnect;
         c.ReconnectTime = ReconnectTime;

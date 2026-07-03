@@ -4,14 +4,12 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentConnector.Atrust.Logging;
-using FluentConnector.Atrust.Tcpip;
-using FluentConnector.Atrust.Tunnel;
 
 namespace FluentConnector.Atrust.Proxy;
 
 /// <summary>
 /// SOCKS5 代理服务器。监听本地端口，接受 SOCKS5 CONNECT 请求，
-/// 通过 L3 隧道转发 TCP 流量。
+/// 通过 TCP 隧道转发 TCP 流量。
 /// 参考 Go 源码 service/socks.go。
 /// </summary>
 public class Socks5Server : IDisposable
@@ -25,11 +23,6 @@ public class Socks5Server : IDisposable
 
     /// <summary>是否正在运行。</summary>
     public bool IsRunning => _running;
-
-    /// <summary>
-    /// 当有数据需要发送到隧道时触发。参数为 (PacketMeta, byte[] ipPacket)。
-    /// </summary>
-    public event Action<PacketMeta, byte[]>? OnPacketToTunnel;
 
     /// <summary>
     /// TCP 连接转发回调：目标IP, 目标端口, 浏览器TcpClient, 取消令牌。

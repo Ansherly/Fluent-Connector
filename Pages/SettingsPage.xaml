@@ -76,13 +76,6 @@
                                 Width="120"
                                 HorizontalAlignment="Right" />
                         </controls:SettingsCard>
-                        <controls:SettingsCard Header="HTTP 代理端口">
-                            <NumberBox
-                                Value="{x:Bind ViewModel.HttpPort, Mode=TwoWay}"
-                                Minimum="1" Maximum="65535"
-                                Width="120"
-                                HorizontalAlignment="Right" />
-                        </controls:SettingsCard>
                         <controls:SettingsCard Header="登录方式">
                             <ComboBox
                                 SelectedItem="{x:Bind ViewModel.AuthName, Mode=TwoWay}"
