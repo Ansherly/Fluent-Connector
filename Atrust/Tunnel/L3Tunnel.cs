@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using FluentConnector.Atrust.Logging;
 using FluentConnector.Atrust.Routing;
@@ -10,7 +11,7 @@ using FluentConnector.Atrust.Tcpip;
 namespace FluentConnector.Atrust.Tunnel;
 
 /// <summary>
-/// L3 隧道管理器：维护到各节点组的隧道连接、路�的写�分派。
+/// L3 隧道管理器：维护到各节点组的隧道连接、路由的写分派。
 /// 参考 Go 源码 client/atrust/l3tunnel.go。
 /// </summary>
 public class L3Tunnel : IDisposable
@@ -22,6 +23,11 @@ public class L3Tunnel : IDisposable
     private readonly string _username;
     private readonly CancellationTokenSource _cts = new();
     private bool _disposed;
+
+    /// <summary>合并所有连接数据的 Channel，由 ReadPacketAsync 消费。</summary>
+    private readonly Channel<byte[]> _mergedPackets = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(512) { FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true, SingleWriter = false });
 
     /// <summary>当前虚拟 IP。</summary>
     public IPAddress? VirtualIP { get; private set; }
@@ -54,7 +60,8 @@ public class L3Tunnel : IDisposable
             return;
         }
 
-        var conn = new L3TunnelConnection(nodeAddress, _sid, _deviceId, _signKeyHex, _username);
+        var conn = new L3TunnelConnection(nodeAddress, _sid, _deviceId, _signKeyHex, _username,
+            _mergedPackets.Writer);
         conn.OnVirtualIpAssigned += ip =>
         {
             VirtualIP = ip;
@@ -110,27 +117,12 @@ public class L3Tunnel : IDisposable
 
     /// <summary>
     /// 从任意隧道连接读取下一个 IP 数据包。
+    /// 所有连接的数据合并到单一 Channel，消除逐连接阻塞。
     /// </summary>
     public async Task<byte[]> ReadPacketAsync(CancellationToken ct = default)
     {
-        // 简化：从第一个可用连接读取
         using var combined = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
-
-        while (!combined.IsCancellationRequested)
-        {
-            foreach (var conn in _connections.Values)
-            {
-                try
-                {
-                    return await conn.ReadPacketAsync(combined.Token);
-                }
-                catch { continue; }
-            }
-
-            await Task.Delay(100, combined.Token);
-        }
-
-        throw new OperationCanceledException();
+        return await _mergedPackets.Reader.ReadAsync(combined.Token);
     }
 
     /// <summary>
@@ -139,6 +131,7 @@ public class L3Tunnel : IDisposable
     public void DisconnectAll()
     {
         _cts.Cancel();
+        _mergedPackets.Writer.TryComplete();
         foreach (var conn in _connections.Values)
         {
             conn.Dispose();

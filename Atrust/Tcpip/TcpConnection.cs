@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 using FluentConnector.Atrust.Logging;
 
 namespace FluentConnector.Atrust.Tcpip;
@@ -19,7 +20,19 @@ public class TcpConnection : IDisposable
     public TcpState State
     {
         get { lock (_stateLock) return _state; }
-        private set { lock (_stateLock) _state = value; }
+        private set
+        {
+            lock (_stateLock)
+            {
+                if (_state == value) return;
+                _state = value;
+
+                if (value == TcpState.Established)
+                    _establishedTcs.TrySetResult(true);
+                else if (value >= TcpState.CloseWait)
+                    _establishedTcs.TrySetResult(false);
+            }
+        }
     }
 
     /// <summary>本端序列号（客户端视角）。</summary>
@@ -37,12 +50,28 @@ public class TcpConnection : IDisposable
     /// <summary>连接跟踪键。</summary>
     public string Key => $"{RemoteIp}:{RemotePort}-{LocalPort}";
 
+    /// <summary>
+    /// 异步等待连接建立（SYN-ACK 到达），支持超时。
+    /// 返回 true 表示已建立，false 表示超时或连接关闭。
+    /// </summary>
+    public async Task<bool> WaitForEstablishedAsync(int timeoutMs = 10000)
+    {
+        if (_state == TcpState.Established)
+            return true;
+        if (_state >= TcpState.CloseWait)
+            return false;
+
+        var completedTask = await Task.WhenAny(_establishedTcs.Task, Task.Delay(timeoutMs));
+        return completedTask == _establishedTcs.Task && _establishedTcs.Task.Result;
+    }
+
     /// <summary>收到数据时回调，参数为 TCP 负载。</summary>
     public Action<byte[]>? OnDataReceived { get; set; }
     /// <summary>连接关闭时回调。</summary>
     public Action? OnClosed { get; set; }
 
     private bool _disposed;
+    private readonly TaskCompletionSource<bool> _establishedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// 创建新 TCP 连接状态机。

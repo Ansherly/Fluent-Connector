@@ -31,11 +31,11 @@ public class L3TunnelConnection : IDisposable
     private readonly string _username;
     private readonly ConntrackManager _conntrackMgr;
 
-    private readonly Channel<byte[]> _incomingPackets = System.Threading.Channels.Channel.CreateBounded<byte[]>(
-        new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.DropOldest });
+    /// <summary>L3Tunnel 的合并 Channel Writer，收到数据时写入。</summary>
+    private readonly ChannelWriter<byte[]> _packetWriter;
 
     private readonly CancellationTokenSource _cts = new();
-    private readonly object _writeLock = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private bool _disposed;
 
     /// <summary>隧道分配的虚拟 IP。</summary>
@@ -54,13 +54,14 @@ public class L3TunnelConnection : IDisposable
     public event Action? OnDisconnected;
 
     public L3TunnelConnection(string nodeAddress, string sid, string deviceId,
-        string signKeyHex, string username)
+        string signKeyHex, string username, ChannelWriter<byte[]> packetWriter)
     {
         _nodeAddress = nodeAddress;
         _sid = sid;
         _deviceId = deviceId;
         _signKeyHex = signKeyHex;
         _username = username;
+        _packetWriter = packetWriter;
         _conntrackMgr = new ConntrackManager();
     }
 
@@ -230,7 +231,7 @@ public class L3TunnelConnection : IDisposable
                         // len 模式
                         var dataPayload = new byte[payloadLen];
                         if (!await TryReadFullAsync(dataPayload, ct)) break;
-                        await _incomingPackets.Writer.WriteAsync(dataPayload, ct);
+                        await _packetWriter.WriteAsync(dataPayload, ct);
                     }
                     else
                     {
@@ -310,7 +311,7 @@ public class L3TunnelConnection : IDisposable
             var pkt = new byte[plen];
             if (!await TryReadFullAsync(pkt, ct)) return;
             packets.Add(pkt);
-            await _incomingPackets.Writer.WriteAsync(pkt, ct);
+            await _packetWriter.WriteAsync(pkt, ct);
         }
     }
 
@@ -405,10 +406,14 @@ public class L3TunnelConnection : IDisposable
 
     /// <summary>
     /// 从隧道读取一个 IP 数据包（阻塞）。
+    /// 已废弃：数据现在通过 ChannelWriter 直接写入 L3Tunnel 的合并 Channel。
     /// </summary>
+    [Obsolete("Use L3Tunnel.ReadPacketAsync instead")]
     public async Task<byte[]> ReadPacketAsync(CancellationToken ct = default)
     {
-        return await _incomingPackets.Reader.ReadAsync(ct);
+        // 此方法不再使用，数据直接写入 L3Tunnel._mergedPackets
+        await Task.Yield();
+        throw new NotSupportedException("Use L3Tunnel.ReadPacketAsync");
     }
 
     /// <summary>
@@ -448,14 +453,19 @@ public class L3TunnelConnection : IDisposable
     }
 
     /// <summary>
-    /// 同步写入原始字节到 TLS 流。
+    /// 同步写入原始字节到 TLS 流（仅心跳等非关键路径使用）。
     /// </summary>
     private void WriteRaw(byte[] data)
     {
         if (_stream == null) return;
-        lock (_writeLock)
+        _writeLock.Wait();
+        try
         {
             _stream.Write(data, 0, data.Length);
+        }
+        finally
+        {
+            _writeLock.Release();
         }
     }
 
@@ -465,11 +475,15 @@ public class L3TunnelConnection : IDisposable
     private async Task WriteRawAsync(byte[] data)
     {
         if (_stream == null) return;
-        lock (_writeLock)
+        await _writeLock.WaitAsync();
+        try
         {
-            _stream.Write(data, 0, data.Length);
+            await _stream.WriteAsync(data, 0, data.Length);
         }
-        await Task.CompletedTask;
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     /// <summary>
@@ -520,7 +534,7 @@ public class L3TunnelConnection : IDisposable
         _cts.Dispose();
         _stream?.Dispose();
         _tcpClient?.Dispose();
-        _incomingPackets.Writer.TryComplete();
+        _writeLock.Dispose();
         _conntrackMgr.Clear();
     }
 }

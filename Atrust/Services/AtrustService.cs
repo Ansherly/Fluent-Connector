@@ -368,17 +368,8 @@ public class AtrustService : IDisposable
             var synPacket = conn.SendSyn();
             await _tunnel.WritePacketAsync(meta, _routeTable, _nodeSelector, synPacket);
 
-            // 6. 等待 TCP 握手完成（最多 10 秒）
-            bool established = false;
-            for (int i = 0; i < 100; i++)
-            {
-                if (conn.State == TcpState.Established)
-                {
-                    established = true;
-                    break;
-                }
-                await Task.Delay(100);
-            }
+            // 6. 等待 TCP 握手完成（事件驱动，最多 10 秒）
+            var established = await conn.WaitForEstablishedAsync(10000);
 
             if (!established)
             {
